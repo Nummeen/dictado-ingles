@@ -2,8 +2,12 @@
   "use strict";
 
   const THEME_KEY = "dictado_theme";
+  const VOICE_KEY = "dictado_voice";
   const DEFAULT_FILE_PATH = "./data/tatoeba_limpio.txt";
   const HARD_MAX_ITEMS = 200000;
+
+  const NOVELTY_VOICES =
+    /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|eddy|flo|fred|good news|grandma|grandpa|jester|junior|kathy|organ|ralph|reed|rocko|sandy|shelley|superstar|trinoids|whisper|wobble|zarvox)\b/i;
 
   const DEFAULT_DECK = [
     { id: "def_1", text: "She drinks coffee every morning.", translation: "Ella toma café todas las mañanas." },
@@ -73,12 +77,20 @@
     solved: false,
     revealed: false,
     hintLevel: 0,
-    lastDiff: null
+    lastDiff: null,
+    hasSpoken: false
   };
 
   let availableVoices = [];
+  let activeUtterance = null;
 
   // -------------------- Utilidades --------------------
+  function focusInputIfDesktop() {
+    if (window.matchMedia && window.matchMedia("(pointer: fine)").matches) {
+      els.answerInput.focus();
+    }
+  }
+
   function escapeHtml(str) {
     return str
       .replace(/&/g, "&amp;")
@@ -168,6 +180,7 @@
     session.revealed = false;
     session.hintLevel = 0;
     session.lastDiff = null;
+    session.hasSpoken = false;
 
     els.answerInput.value = "";
     els.feedbackBox.innerHTML = "";
@@ -179,10 +192,44 @@
     els.btnHint.disabled = false;
     els.btnReveal.disabled = false;
     els.btnNext.disabled = true;
-    els.answerInput.focus();
+    focusInputIfDesktop();
   }
 
   // -------------------- Motor de voz (Web Speech API) --------------------
+  function scoreVoice(v) {
+    let s = 0;
+    const name = v.name || "";
+    const uri = v.voiceURI || "";
+    const lang = (v.lang || "").replace("_", "-");
+
+    if (NOVELTY_VOICES.test(name)) s -= 300;
+    if (/natural/i.test(name)) s += 150;
+    if (/premium/i.test(name)) s += 130;
+    if (/enhanced|mejorad/i.test(name)) s += 110;
+    if (/google us english|google uk english/i.test(name)) s += 70;
+    if (/\b(ava|zoe|samantha|allison|alex|daniel|serena|siri)\b/i.test(name)) s += 35;
+    if (v.localService) s += 40;
+    if (/network/i.test(`${name} ${uri}`) && !/natural/i.test(name)) s -= 80;
+    if (lang === "en-US") s += 20;
+    else if (lang === "en-GB") s += 12;
+
+    return s;
+  }
+
+  function loadSavedVoice() {
+    try {
+      settings.voiceURI = localStorage.getItem(VOICE_KEY) || "";
+    } catch (_) {
+      settings.voiceURI = "";
+    }
+  }
+
+  function saveSelectedVoice(voiceURI) {
+    try {
+      localStorage.setItem(VOICE_KEY, voiceURI);
+    } catch (_) {}
+  }
+
   function populateVoices() {
     if (!("speechSynthesis" in window)) {
       els.voiceSelect.innerHTML = "<option>TTS no soportado</option>";
@@ -191,19 +238,9 @@
 
     const voices = window.speechSynthesis
       .getVoices()
-      .filter((v) => v.lang.toLowerCase().startsWith("en"));
+      .filter((v) => (v.lang || "").toLowerCase().startsWith("en"));
 
-    voices.sort((a, b) => {
-      const score = (v) => {
-        let s = 0;
-        if (/natural/i.test(v.name)) s += 100;
-        if (/online/i.test(v.name)) s += 50;
-        if (v.lang === "en-US") s += 20;
-        if (v.lang === "en-GB") s += 10;
-        return s;
-      };
-      return score(b) - score(a);
-    });
+    voices.sort((a, b) => scoreVoice(b) - scoreVoice(a));
 
     availableVoices = voices;
     els.voiceSelect.innerHTML = "";
@@ -215,8 +252,9 @@
 
     voices.forEach((voice) => {
       const opt = document.createElement("option");
+      const cleanLang = (voice.lang || "en-US").replace("_", "-");
       opt.value = voice.voiceURI;
-      opt.textContent = `${voice.name} (${voice.lang})`;
+      opt.textContent = `${voice.name} (${cleanLang})`;
       els.voiceSelect.appendChild(opt);
     });
 
@@ -232,9 +270,21 @@
   function speakText(text) {
     if (!text || !("speechSynthesis" in window)) return;
 
+    const synth = window.speechSynthesis;
     const cleanText = text === "i" ? "I" : text;
 
-    window.speechSynthesis.cancel();
+    if (synth.paused) {
+      synth.resume();
+    }
+
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+    }
+
+    if (availableVoices.length === 0) {
+      populateVoices();
+    }
+
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = "en-US";
     utterance.rate = settings.rate;
@@ -242,14 +292,24 @@
     const chosen = availableVoices.find((v) => v.voiceURI === settings.voiceURI);
     if (chosen) {
       utterance.voice = chosen;
-      utterance.lang = chosen.lang;
+      utterance.lang = (chosen.lang || "en-US").replace("_", "-");
     }
 
-    window.speechSynthesis.speak(utterance);
+    utterance.onend = () => {
+      activeUtterance = null;
+    };
+    utterance.onerror = (e) => {
+      console.warn("Error TTS:", e.error);
+      activeUtterance = null;
+    };
+
+    activeUtterance = utterance;
+    synth.speak(utterance);
   }
 
   function speakCurrent() {
     if (!currentItem) return;
+    session.hasSpoken = true;
     speakText(currentItem.text);
   }
 
@@ -370,7 +430,7 @@
       renderDiff(diffParts, session.hintLevel);
       els.btnNext.disabled = false;
       updateUI();
-      els.answerInput.focus();
+      focusInputIfDesktop();
     }
   }
 
@@ -387,7 +447,7 @@
       renderDiff(allMissing, session.hintLevel);
     }
 
-    els.answerInput.focus();
+    focusInputIfDesktop();
   }
 
   function revealAnswer() {
@@ -643,7 +703,7 @@
     try {
       localStorage.setItem(THEME_KEY, settings.theme);
     } catch (_) {}
-    els.answerInput.focus();
+    focusInputIfDesktop();
   }
 
   // -------------------- Renderizado general --------------------
@@ -671,14 +731,14 @@
 
     els.btnSpeak.addEventListener("click", () => {
       speakCurrent();
-      els.answerInput.focus();
+      focusInputIfDesktop();
     });
 
     els.feedbackBox.addEventListener("click", (e) => {
       const tokenBtn = e.target.closest(".tok-playable[data-word]");
       if (!tokenBtn) return;
       speakText(tokenBtn.dataset.word);
-      els.answerInput.focus();
+      focusInputIfDesktop();
     });
 
     els.btnCheck.addEventListener("click", checkAnswer);
@@ -689,6 +749,7 @@
 
     els.voiceSelect.addEventListener("change", () => {
       settings.voiceURI = els.voiceSelect.value;
+      saveSelectedVoice(settings.voiceURI);
       speakCurrent();
     });
 
@@ -708,12 +769,12 @@
     els.btnOpenImport.addEventListener("click", () => {
       els.importStatus.textContent = "";
       els.importModal.classList.remove("hidden");
-      els.pasteTextarea.focus();
+      focusInputIfDesktop();
     });
 
     els.btnCloseModal.addEventListener("click", () => {
       els.importModal.classList.add("hidden");
-      els.answerInput.focus();
+      focusInputIfDesktop();
     });
 
     els.importModal.addEventListener("click", (e) => {
@@ -776,11 +837,15 @@
   // -------------------- Inicialización --------------------
   async function init() {
     loadTheme();
+    loadSavedVoice();
     bindEvents();
 
     if ("speechSynthesis" in window) {
       populateVoices();
       window.speechSynthesis.onvoiceschanged = populateVoices;
+      setTimeout(() => {
+        if (availableVoices.length === 0) populateVoices();
+      }, 500);
     }
 
     refillRandomQueue();
@@ -791,7 +856,7 @@
     const loadedExternal = await loadExternalDeck();
     if (loadedExternal) {
       refillRandomQueue();
-      if (session.attempts === 0 && !els.answerInput.value.trim()) {
+      if (!session.hasSpoken && session.attempts === 0 && !els.answerInput.value.trim()) {
         pickNextRandom();
         resetCurrentTurn();
       }
