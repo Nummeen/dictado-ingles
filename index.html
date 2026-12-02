@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dictado en Inglés</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    try {
+      if (localStorage.getItem("dictado_theme") === "dark") {
+        document.documentElement.dataset.theme = "dark";
+      }
+    } catch (_) {}
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/diff@5.2.0/dist/diff.min.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <header class="top-bar">
+      <div class="brand">
+        <h1>Dictado en Inglés</h1>
+        <span id="modeBadge" class="badge badge-normal">Aleatorio</span>
+      </div>
+      <div class="top-bar-right">
+        <div class="stats">
+          <div class="stat-item">
+            <span class="stat-label">Banco</span>
+            <strong id="statBank">0</strong>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Hechas</span>
+            <strong id="statDone">0</strong>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Fallos</span>
+            <strong id="statFailed">0</strong>
+          </div>
+        </div>
+        <button
+          type="button"
+          id="btnThemeToggle"
+          class="btn btn-secondary btn-theme"
+          aria-pressed="false"
+        >
+          Modo oscuro
+        </button>
+      </div>
+    </header>
+
+    <section class="toolbar">
+      <div class="toolbar-group">
+        <label for="voiceSelect">Voz:</label>
+        <select id="voiceSelect" aria-label="Seleccionar voz en inglés"></select>
+      </div>
+
+      <div class="toolbar-group" id="speedGroup">
+        <span>Velocidad:</span>
+        <button type="button" class="btn-chip speed-btn" data-rate="0.5">0.50x</button>
+        <button type="button" class="btn-chip speed-btn" data-rate="0.75">0.75x</button>
+        <button type="button" class="btn-chip speed-btn active" data-rate="1">1x</button>
+        <button type="button" class="btn-chip speed-btn" data-rate="1.15">1.15x</button>
+      </div>
+
+      <label class="toolbar-group checkbox-label">
+        <input type="checkbox" id="strictModeToggle" />
+        <span>Modo estricto (mayúsculas y puntuación)</span>
+      </label>
+    </section>
+
+    <main class="card">
+      <div class="audio-row">
+        <button type="button" id="btnSpeak" class="btn btn-secondary">
+          Escuchar frase <kbd>Ctrl + Espacio</kbd>
+        </button>
+        <div class="deck-actions">
+          <button type="button" id="btnReviewFailed" class="btn btn-ghost">
+            Repasar fallos (0)
+          </button>
+          <button type="button" id="btnOpenImport" class="btn btn-secondary">
+            Cargar frases
+          </button>
+        </div>
+      </div>
+
+      <div class="input-block">
+        <label for="answerInput" class="sr-only">Escribe la frase que escuchaste</label>
+        <input
+          type="text"
+          id="answerInput"
+          placeholder="Escribe aquí lo que escuches y presiona Enter..."
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+      </div>
+
+      <div class="action-row">
+        <button type="button" id="btnCheck" class="btn btn-primary">
+          Comprobar <kbd>Enter</kbd>
+        </button>
+        <button type="button" id="btnHint" class="btn btn-ghost">Pista</button>
+        <button type="button" id="btnReveal" class="btn btn-ghost btn-quiet-danger">
+          Mostrar respuesta <kbd>Ctrl + →</kbd>
+        </button>
+        <button type="button" id="btnNext" class="btn btn-next" disabled>
+          Siguiente →
+        </button>
+      </div>
+
+      <div id="feedbackBox" class="feedback-box hidden" aria-live="polite"></div>
+      <div id="solutionBox" class="solution-box hidden" aria-live="polite"></div>
+    </main>
+
+    <footer class="shortcuts-help">
+      <span><strong>Atajos:</strong></span>
+      <span><kbd>Enter</kbd> Comprobar</span>
+      <span><kbd>Ctrl + Espacio</kbd> Repetir audio</span>
+      <span><kbd>Ctrl + →</kbd> Mostrar respuesta</span>
+    </footer>
+  </div>
+
+  <!-- Modal de carga masiva para la sesión actual -->
+  <div id="importModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="modalTitle">Cargar frases (solo esta sesión)</h2>
+        <button type="button" id="btnCloseModal" class="btn btn-ghost" aria-label="Cerrar">✕</button>
+      </div>
+
+      <div class="filter-bar">
+        <label class="checkbox-label">
+          <input type="checkbox" id="filterEnabled" checked />
+          <span>Filtrar por palabras:</span>
+        </label>
+        <label>
+          Mín:
+          <input type="number" id="minWordsInput" value="4" min="1" max="30" class="num-input" />
+        </label>
+        <label>
+          Máx:
+          <input type="number" id="maxWordsInput" value="12" min="2" max="50" class="num-input" />
+        </label>
+        <label>
+          Límite lote:
+          <input type="number" id="maxItemsInput" value="2000" min="10" max="5000" class="num-input wide" />
+        </label>
+      </div>
+
+      <div class="import-section">
+        <h3>Pegado masivo</h3>
+        <p class="hint-text">
+          Una frase por línea. Traducción opcional con barra vertical:
+          <code>She drinks coffee. | Ella toma café.</code>
+        </p>
+        <textarea
+          id="pasteTextarea"
+          rows="7"
+          placeholder="Where did you put my keys? | ¿Dónde pusiste mis llaves?&#10;I usually wake up at six. | Normalmente me despierto a las seis."
+        ></textarea>
+        <div class="modal-actions">
+          <button type="button" id="btnImportReplace" class="btn btn-primary">Reemplazar banco</button>
+          <button type="button" id="btnImportAppend" class="btn btn-secondary">Agregar al banco</button>
+        </div>
+      </div>
+
+      <hr class="divider" />
+
+      <div class="import-section">
+        <h3>Archivo local (.tsv / .txt) o API pública</h3>
+        <p class="hint-text">
+          Sube <code>tatoeba_limpio.txt</code> o cualquier archivo de frases para usarlo durante esta sesión.
+        </p>
+        <div class="modal-actions">
+          <label class="btn btn-secondary file-label">
+            Subir archivo .tsv / .txt
+            <input type="file" id="fileInput" accept=".txt,.tsv,.csv" hidden />
+          </label>
+          <button type="button" id="btnFetchApi" class="btn btn-secondary">
+            Traer 30 frases de API (DummyJSON)
+          </button>
+        </div>
+      </div>
+
+      <p id="importStatus" class="import-status" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
